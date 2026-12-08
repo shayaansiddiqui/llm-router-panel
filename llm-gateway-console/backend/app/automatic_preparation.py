@@ -41,8 +41,8 @@ class AutomaticPreparation:
 
     def report(self, status, message, owner):
         with get_db() as db:
-            db.execute('''UPDATE routing_preparation SET status=?,message=?,updated_at=?
-                WHERE id=1 AND owner=?''', (status, message, utc_now(), owner))
+            db.execute('''UPDATE routing_preparation SET status=%s,message=%s,updated_at=%s
+                WHERE id=1 AND owner=%s''', (status, message, utc_now(), owner))
 
     async def check(self):
         if not fetch_one('''SELECT m.id FROM models m JOIN providers p ON p.id=m.provider_id
@@ -59,7 +59,7 @@ class AutomaticPreparation:
             if row and row['status'] in {'running', 'checking'} and row['updated_at'] >= cutoff:
                 return 60
             db.execute('''INSERT INTO routing_preparation(id,status,message,completed,total,owner,updated_at)
-                VALUES(1,'checking','Checking local models automatically',0,0,?,?)
+                VALUES(1,'checking','Checking local models automatically',0,0,%s,%s)
                 ON CONFLICT(id) DO UPDATE SET status=excluded.status,message=excluded.message,
                 owner=excluded.owner,updated_at=excluded.updated_at''', (owner, utc_now()))
         self.owner = owner
@@ -69,7 +69,7 @@ class AutomaticPreparation:
         script = Path(__file__).resolve().parents[1] / 'scripts' / (
             'fit_router_predictors.py' if fit_only else 'setup_automatic_routing.py')
         arguments = ['--controller-owner', owner] if fit_only else ['--automatic', '--controller-owner', owner]
-        environment = {**os.environ, 'DATABASE_PATH': str(Path(get_settings().database_path).resolve())}
+        environment = {**os.environ, 'DATABASE_PATH': str(Path(get_settings().database_path).resolve()), 'DATABASE_URL': get_settings().database_url}
         try:
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable, str(script), *arguments,
@@ -80,18 +80,18 @@ class AutomaticPreparation:
             result = await asyncio.wait_for(self.process.wait(), timeout=60 * 60)
             if result != 0:
                 self.failures += 1
-                row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=?', (owner,))
+                row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=%s', (owner,))
                 if row and row['status'] in {'checking', 'complete', 'prepared'}:
                     self.report('failed', 'Measurement or predictor fitting failed; compatible existing artifacts are retained.', owner)
                 return min(900, 30 * 2 ** min(self.failures, 5))
             self.failures = 0
-            row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=?', (owner,))
+            row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=%s', (owner,))
             if row and row['status'] == 'checking':
                 snapshot = get_router_settings()
                 usable = fetch_all('''SELECT e.model_id FROM routing_evaluations e
                     JOIN model_routing_profiles p ON p.model_id=e.model_id
                     JOIN models m ON m.id=e.model_id JOIN providers n ON n.id=m.provider_id
-                    WHERE e.model_revision=p.model_revision AND e.rubric=? AND e.encoder_revision=?
+                    WHERE e.model_revision=p.model_revision AND e.rubric=%s AND e.encoder_revision=%s
                       AND m.is_active=1 AND n.is_active=1
                     GROUP BY e.model_id HAVING COUNT(*) >= 20''',
                     (snapshot.router_evaluation_rubric, snapshot.router_encoder_revision))
@@ -114,7 +114,7 @@ class AutomaticPreparation:
                 self.process.kill()
                 await self.process.wait()
             if self.owner:
-                row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=?', (self.owner,))
+                row = fetch_one('SELECT status FROM routing_preparation WHERE id=1 AND owner=%s', (self.owner,))
                 if row and row['status'] in {'running', 'checking'}:
                     self.report('interrupted', 'Preparation stopped with the server; it will resume on startup.', self.owner)
         self.process = None

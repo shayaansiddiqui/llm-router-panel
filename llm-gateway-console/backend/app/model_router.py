@@ -132,7 +132,7 @@ def rank_candidates(
                    SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS successes,
                    AVG(CASE WHEN status = 'success' THEN duration_ms END) AS duration_ms
             FROM request_logs
-            WHERE created_at >= ? AND status IN ('success', 'failed')
+            WHERE created_at >= %s AND status IN ('success', 'failed')
             GROUP BY provider_id, requested_model
             """,
             (cutoff,),

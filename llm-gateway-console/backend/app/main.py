@@ -156,12 +156,12 @@ def api_key_count() -> int:
 
 
 def api_key_provider_ids(api_key_id: int) -> list[int]:
-    rows = fetch_all("SELECT provider_id FROM api_key_providers WHERE api_key_id = ?", (api_key_id,))
+    rows = fetch_all("SELECT provider_id FROM api_key_providers WHERE api_key_id = %s", (api_key_id,))
     return [int(row["provider_id"]) for row in rows]
 
 
 def api_key_model_ids(api_key_id: int) -> list[int]:
-    rows = fetch_all("SELECT model_id FROM api_key_models WHERE api_key_id = ?", (api_key_id,))
+    rows = fetch_all("SELECT model_id FROM api_key_models WHERE api_key_id = %s", (api_key_id,))
     return [int(row["model_id"]) for row in rows]
 
 
@@ -171,7 +171,7 @@ def api_key_model_rows(api_key_id: int) -> list[dict[str, Any]]:
         SELECT models.id, models.name, models.provider_id
         FROM api_key_models
         JOIN models ON models.id = api_key_models.model_id
-        WHERE api_key_models.api_key_id = ?
+        WHERE api_key_models.api_key_id = %s
         """,
         (api_key_id,),
     )
@@ -183,7 +183,7 @@ def api_key_model_names(api_key_id: int) -> list[str]:
         SELECT models.name
         FROM api_key_models
         JOIN models ON models.id = api_key_models.model_id
-        WHERE api_key_models.api_key_id = ?
+        WHERE api_key_models.api_key_id = %s
         """,
         (api_key_id,),
     )
@@ -196,7 +196,7 @@ def api_key_model_provider_ids(api_key_id: int) -> list[int]:
         SELECT DISTINCT models.provider_id
         FROM api_key_models
         JOIN models ON models.id = api_key_models.model_id
-        WHERE api_key_models.api_key_id = ? AND models.provider_id IS NOT NULL
+        WHERE api_key_models.api_key_id = %s AND models.provider_id IS NOT NULL
         """,
         (api_key_id,),
     )
@@ -226,7 +226,7 @@ def authenticate_gateway_api_key(request: Request) -> dict[str, Any] | None:
         """
         SELECT api_keys.*
         FROM api_keys
-        WHERE api_keys.key_hash = ?
+        WHERE api_keys.key_hash = %s
         """,
         (hash_api_key(token),),
     )
@@ -235,7 +235,7 @@ def authenticate_gateway_api_key(request: Request) -> dict[str, Any] | None:
 
     api_key = hydrate_api_key_scopes(api_key)
     with get_db() as db:
-        db.execute("UPDATE api_keys SET last_used_at = ? WHERE id = ?", (utc_now(), api_key["id"]))
+        db.execute("UPDATE api_keys SET last_used_at = %s WHERE id = %s", (utc_now(), api_key["id"]))
     return api_key
 
 
@@ -256,7 +256,7 @@ def resolve_provider_by_name(provider_name: str | None) -> dict[str, Any] | None
         """
         SELECT *
         FROM providers
-        WHERE lower(name) = lower(?)
+        WHERE lower(name) = lower(%s)
         ORDER BY id ASC
         """,
         (provider_name,),
@@ -273,7 +273,7 @@ def resolve_provider_by_name(provider_name: str | None) -> dict[str, Any] | None
 def model_rows_by_name(model_name: str | None) -> list[dict[str, Any]]:
     if not model_name:
         return []
-    return [normalize_bool(row) for row in fetch_all("SELECT * FROM models WHERE name = ?", (model_name,))]
+    return [normalize_bool(row) for row in fetch_all("SELECT * FROM models WHERE name = %s", (model_name,))]
 
 
 def active_model_provider_ids(model_name: str | None) -> set[int]:
@@ -281,7 +281,7 @@ def active_model_provider_ids(model_name: str | None) -> set[int]:
         """
         SELECT DISTINCT provider_id
         FROM models
-        WHERE name = ? AND is_active = 1 AND provider_id IS NOT NULL
+        WHERE name = %s AND is_active = 1 AND provider_id IS NOT NULL
         """,
         (model_name,),
     ) if model_name else []
@@ -506,7 +506,7 @@ def save_provider_models(provider_id: int, model_names: list[str]) -> dict[str, 
     with get_db() as db:
         for model_name in model_names:
             exists = db.execute(
-                "SELECT id FROM models WHERE provider_id = ? AND name = ?",
+                "SELECT id FROM models WHERE provider_id = %s AND name = %s",
                 (provider_id, model_name),
             ).fetchone()
             if exists:
@@ -515,7 +515,7 @@ def save_provider_models(provider_id: int, model_names: list[str]) -> dict[str, 
             db.execute(
                 """
                 INSERT INTO models (provider_id, name, display_name, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 (provider_id, model_name, model_name, 1, now, now),
             )
@@ -539,7 +539,7 @@ def save_request_log(
                 requested_model, provider_id, provider_name, status, status_code,
                 error_message, duration_ms, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 requested_model,
@@ -568,11 +568,11 @@ def record_dispatch(decision_id, provider_id):
     if not decision_id:
         return
     with get_db() as db:
-        row = db.execute('SELECT decision_json FROM routing_decisions WHERE id=?', (decision_id,)).fetchone()
+        row = db.execute('SELECT decision_json FROM routing_decisions WHERE id=%s', (decision_id,)).fetchone()
         if row:
             decision = json.loads(row['decision_json'])
             decision['served_provider_id'] = provider_id
-            db.execute('UPDATE routing_decisions SET decision_json=? WHERE id=?',
+            db.execute('UPDATE routing_decisions SET decision_json=%s WHERE id=%s',
                        (json.dumps(decision, allow_nan=False), decision_id))
 
 
@@ -847,11 +847,11 @@ async def execute_chat_completion(request: Request, *, admin_playground: bool) -
         # Bounded audit records contain no messages, keys, embeddings or weights.
         with get_db() as db:
             cursor = db.execute('''INSERT INTO routing_decisions(selected_model_id,decision_json,created_at)
-                VALUES(?,?,?)''', (selected.model_id, json.dumps({
+                VALUES(%s,%s,%s) RETURNING id''', (selected.model_id, json.dumps({
                     'policy': decision['policy'], 'selection': decision.get('selection'),
                     'selected': selected.public(), 'context_screening_budget': decision['context_screening_budget'],
                 }, allow_nan=False), utc_now()))
-            decision_headers['X-Gateway-Decision-Id'] = str(cursor.lastrowid)
+            decision_headers['X-Gateway-Decision-Id'] = str(cursor.fetchone()["id"])
             db.execute('DELETE FROM routing_decisions WHERE id NOT IN (SELECT id FROM routing_decisions ORDER BY id DESC LIMIT 1000)')
     else:
         validate_provider_model_pair(requested_provider, requested_model)
@@ -893,7 +893,7 @@ async def execute_chat_completion(request: Request, *, admin_playground: bool) -
                 next_providers = list({row.provider['id']: row.provider for row in choices
                                        if row.model_name == next_name}.values())
                 with get_db() as db:
-                    original = db.execute('SELECT decision_json FROM routing_decisions WHERE id=?',
+                    original = db.execute('SELECT decision_json FROM routing_decisions WHERE id=%s',
                         (decision_headers.get('X-Gateway-Decision-Id'),)).fetchone()
                     if original:
                         audit = json.loads(original['decision_json'])
@@ -901,7 +901,7 @@ async def execute_chat_completion(request: Request, *, admin_playground: bool) -
                             'failed_models': attempted_names[:-1], 'selected_model': next_name,
                             'selection': retry_decision.get('selection'),
                             'reason': 'generation_limit_without_final_answer'})
-                        db.execute('UPDATE routing_decisions SET decision_json=? WHERE id=?',
+                        db.execute('UPDATE routing_decisions SET decision_json=%s WHERE id=%s',
                             (json.dumps(audit, allow_nan=False), decision_headers.get('X-Gateway-Decision-Id')))
                 return await stream_chat_completion(providers=next_providers,
                     forward_payload={**forward_payload, 'model': next_name}, requested_model=next_name,
@@ -1038,7 +1038,7 @@ async def create_provider(provider: ProviderIn) -> dict[str, Any]:
         cursor = db.execute(
             """
             INSERT INTO providers (name, endpoint_url, api_key, is_active, priority, timeout_seconds, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
             (
                 provider.name,
@@ -1051,8 +1051,8 @@ async def create_provider(provider: ProviderIn) -> dict[str, Any]:
                 now,
             ),
         )
-        provider_id = cursor.lastrowid
-    created_provider = normalize_bool(fetch_one("SELECT * FROM providers WHERE id = ?", (provider_id,)))
+        provider_id = cursor.fetchone()["id"]
+    created_provider = normalize_bool(fetch_one("SELECT * FROM providers WHERE id = %s", (provider_id,)))
     try:
         model_names = await fetch_model_names_for_provider(created_provider)
         created_provider["model_fetch"] = save_provider_models(provider_id, model_names)
@@ -1068,8 +1068,8 @@ def update_provider(provider_id: int, provider: ProviderIn) -> dict[str, Any]:
         db.execute(
             """
             UPDATE providers
-            SET name = ?, endpoint_url = ?, api_key = ?, is_active = ?, priority = ?, timeout_seconds = ?, updated_at = ?
-            WHERE id = ?
+            SET name = %s, endpoint_url = %s, api_key = %s, is_active = %s, priority = %s, timeout_seconds = %s, updated_at = %s
+            WHERE id = %s
             """,
             (
                 provider.name,
@@ -1082,7 +1082,7 @@ def update_provider(provider_id: int, provider: ProviderIn) -> dict[str, Any]:
                 provider_id,
             ),
         )
-    updated = fetch_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
+    updated = fetch_one("SELECT * FROM providers WHERE id = %s", (provider_id,))
     if not updated:
         raise HTTPException(status_code=404, detail="Provider not found.")
     automatic_preparation.notify()
@@ -1092,13 +1092,13 @@ def update_provider(provider_id: int, provider: ProviderIn) -> dict[str, Any]:
 @app.delete("/api/providers/{provider_id}")
 def delete_provider(provider_id: int) -> dict[str, bool]:
     with get_db() as db:
-        db.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
+        db.execute("DELETE FROM providers WHERE id = %s", (provider_id,))
     return {"ok": True}
 
 
 @app.post("/api/providers/{provider_id}/fetch-models")
 async def fetch_provider_models(provider_id: int) -> dict[str, Any]:
-    provider = fetch_one("SELECT * FROM providers WHERE id = ?", (provider_id,))
+    provider = fetch_one("SELECT * FROM providers WHERE id = %s", (provider_id,))
     if not provider:
         raise HTTPException(status_code=404, detail="Provider not found.")
 
@@ -1119,9 +1119,9 @@ def get_models() -> list[dict[str, Any]]:
 
 @app.get("/api/models/{model_id}/routing-profile")
 def get_model_routing_profile(model_id: int) -> dict[str, Any]:
-    if not fetch_one("SELECT id FROM models WHERE id = ?", (model_id,)):
+    if not fetch_one("SELECT id FROM models WHERE id = %s", (model_id,)):
         raise HTTPException(status_code=404, detail="Model not found.")
-    profile = fetch_one("SELECT * FROM model_routing_profiles WHERE model_id = ?", (model_id,))
+    profile = fetch_one("SELECT * FROM model_routing_profiles WHERE model_id = %s", (model_id,))
     if not profile:
         return {"model_id": model_id, "profile": None}
     return {
@@ -1140,13 +1140,13 @@ def get_model_routing_profile(model_id: int) -> dict[str, Any]:
 @app.put("/api/models/{model_id}/routing-profile")
 def put_model_routing_profile(model_id: int, profile: ModelRoutingProfileIn) -> dict[str, Any]:
     with get_db() as db:
-        if not db.execute("SELECT id FROM models WHERE id = ?", (model_id,)).fetchone():
+        if not db.execute("SELECT id FROM models WHERE id = %s", (model_id,)).fetchone():
             raise HTTPException(status_code=404, detail="Model not found.")
         db.execute(
             """
             INSERT INTO model_routing_profiles
                 (model_id, capabilities_json, context_tokens, task_quality_json, evidence_source, updated_at, model_revision)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT(model_id) DO UPDATE SET
                 capabilities_json = excluded.capabilities_json,
                 context_tokens = excluded.context_tokens,
@@ -1158,7 +1158,7 @@ def put_model_routing_profile(model_id: int, profile: ModelRoutingProfileIn) -> 
             (model_id, json.dumps(sorted(set(profile.capabilities))), profile.context_tokens,
              json.dumps(profile.model_dump()["task_quality"]), profile.evidence_source, utc_now(), profile.model_revision),
         )
-        db.execute("DELETE FROM routing_runtime_identity WHERE model_id = ?", (model_id,))
+        db.execute("DELETE FROM routing_runtime_identity WHERE model_id = %s", (model_id,))
     automatic_preparation.notify()
     return get_model_routing_profile(model_id)
 
@@ -1239,7 +1239,7 @@ async def router_readiness() -> dict[str, Any]:
                 LEFT JOIN providers n ON n.id=m.provider_id
                 LEFT JOIN model_routing_profiles p ON p.model_id = m.id
                 LEFT JOIN routing_evaluations e ON e.model_id = m.id
-                  AND e.model_revision = p.model_revision AND e.encoder_revision = ? AND e.rubric = ?
+                  AND e.model_revision = p.model_revision AND e.encoder_revision = %s AND e.rubric = %s
                 GROUP BY m.id ORDER BY m.id""",
                 (router_settings.router_encoder_revision, router_settings.router_evaluation_rubric))}
 
@@ -1248,10 +1248,10 @@ async def router_readiness() -> dict[str, Any]:
 def put_router_defaults(defaults: RoutingDefaultsIn):
     with get_db() as db:
         if defaults.fallback_model_id is not None and not db.execute('''SELECT m.id FROM models m
-            JOIN providers p ON p.id=m.provider_id WHERE m.id=? AND m.is_active=1 AND p.is_active=1''',
+            JOIN providers p ON p.id=m.provider_id WHERE m.id=%s AND m.is_active=1 AND p.is_active=1''',
             (defaults.fallback_model_id,)).fetchone():
             raise HTTPException(400, 'Fallback must reference an enabled provider-bound model.')
-        db.execute('''INSERT INTO routing_defaults(id,fallback_model_id) VALUES(1,?)
+        db.execute('''INSERT INTO routing_defaults(id,fallback_model_id) VALUES(1,%s)
             ON CONFLICT(id) DO UPDATE SET fallback_model_id=excluded.fallback_model_id''', (defaults.fallback_model_id,))
     return defaults.model_dump()
 
@@ -1270,7 +1270,7 @@ def put_routing_evaluation(model_id: int, case_id: str, evaluation: RoutingEvalu
         raise HTTPException(400, "case_id in the path and body must match.")
     if evaluation.rubric != router_settings.router_evaluation_rubric:
         raise HTTPException(400, "Evaluation rubric must match the configured router rubric.")
-    profile = fetch_one("SELECT model_revision FROM model_routing_profiles WHERE model_id = ?", (model_id,))
+    profile = fetch_one("SELECT model_revision FROM model_routing_profiles WHERE model_id = %s", (model_id,))
     if not profile or profile["model_revision"] != evaluation.model_revision:
         raise HTTPException(409, "Set a matching model revision in the routing profile before importing evaluations.")
     vector = encode(evaluation.request_text)
@@ -1279,18 +1279,18 @@ def put_routing_evaluation(model_id: int, case_id: str, evaluation: RoutingEvalu
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         # Recheck under the write lock to avoid a concurrent profile update.
-        profile = db.execute("SELECT model_revision FROM model_routing_profiles WHERE model_id = ?", (model_id,)).fetchone()
+        profile = db.execute("SELECT model_revision FROM model_routing_profiles WHERE model_id = %s", (model_id,)).fetchone()
         if not profile or profile["model_revision"] != evaluation.model_revision:
             raise HTTPException(409, "Model revision changed during evaluation import.")
-        case = db.execute("SELECT request_text FROM routing_evaluations WHERE case_id = ? LIMIT 1", (case_id,)).fetchone()
+        case = db.execute("SELECT request_text FROM routing_evaluations WHERE case_id = %s LIMIT 1", (case_id,)).fetchone()
         if case and case["request_text"] != evaluation.request_text:
             raise HTTPException(409, "Shared case IDs must identify identical request text.")
-        exists = db.execute("SELECT 1 FROM routing_evaluations WHERE model_id = ? AND case_id = ?", (model_id, case_id)).fetchone()
-        if not exists and db.execute("SELECT COUNT(*) FROM routing_evaluations").fetchone()[0] >= MAX_EVALUATIONS:
+        exists = db.execute("SELECT 1 FROM routing_evaluations WHERE model_id = %s AND case_id = %s", (model_id, case_id)).fetchone()
+        if not exists and db.execute("SELECT COUNT(*) AS count FROM routing_evaluations").fetchone()["count"] >= MAX_EVALUATIONS:
             raise HTTPException(409, "Evaluation storage limit reached; archive evaluations first.")
         db.execute("""INSERT INTO routing_evaluations
             (model_id, case_id, model_revision, rubric, encoder_revision, request_text, embedding_json, score, source, updated_at, latency_ms,evaluation_group)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT(model_id, case_id) DO UPDATE SET model_revision=excluded.model_revision,
             rubric=excluded.rubric, encoder_revision=excluded.encoder_revision,
             request_text=excluded.request_text, embedding_json=excluded.embedding_json,
@@ -1306,7 +1306,7 @@ def put_routing_evaluation(model_id: int, case_id: str, evaluation: RoutingEvalu
 @app.delete("/api/models/{model_id}/evaluations/{case_id}")
 def delete_routing_evaluation(model_id: int, case_id: str) -> dict[str, Any]:
     with get_db() as db:
-        deleted = db.execute("DELETE FROM routing_evaluations WHERE model_id = ? AND case_id = ?", (model_id, case_id)).rowcount
+        deleted = db.execute("DELETE FROM routing_evaluations WHERE model_id = %s AND case_id = %s", (model_id, case_id)).rowcount
     if not deleted:
         raise HTTPException(404, "Evaluation not found.")
     automatic_preparation.notify()
@@ -1320,18 +1320,18 @@ def create_model(model: ModelIn) -> dict[str, Any]:
         cursor = db.execute(
             """
             INSERT INTO models (provider_id, name, display_name, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
             """,
             (model.provider_id, model.name, model.display_name, int(model.is_active), now, now),
         )
-        model_id = cursor.lastrowid
-    return normalize_bool(fetch_one("SELECT * FROM models WHERE id = ?", (model_id,)))
+        model_id = cursor.fetchone()["id"]
+    return normalize_bool(fetch_one("SELECT * FROM models WHERE id = %s", (model_id,)))
 
 
 @app.delete("/api/models/{model_id}")
 def delete_model(model_id: int) -> dict[str, bool]:
     with get_db() as db:
-        db.execute("DELETE FROM models WHERE id = ?", (model_id,))
+        db.execute("DELETE FROM models WHERE id = %s", (model_id,))
     return {"ok": True}
 
 
@@ -1354,7 +1354,7 @@ def get_api_keys() -> list[dict[str, Any]]:
             SELECT providers.id, providers.name
             FROM api_key_providers
             JOIN providers ON providers.id = api_key_providers.provider_id
-            WHERE api_key_providers.api_key_id = ?
+            WHERE api_key_providers.api_key_id = %s
             ORDER BY providers.name ASC
             """,
             (api_key["id"],),
@@ -1365,7 +1365,7 @@ def get_api_keys() -> list[dict[str, Any]]:
             FROM api_key_models
             JOIN models ON models.id = api_key_models.model_id
             LEFT JOIN providers ON providers.id = models.provider_id
-            WHERE api_key_models.api_key_id = ?
+            WHERE api_key_models.api_key_id = %s
             ORDER BY models.name ASC
             """,
             (api_key["id"],),
@@ -1392,7 +1392,7 @@ def create_api_key(api_key: ApiKeyIn) -> dict[str, Any]:
                 name, key_prefix, key_hash, key_value, is_active,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
             (
                 api_key.name,
@@ -1404,17 +1404,17 @@ def create_api_key(api_key: ApiKeyIn) -> dict[str, Any]:
                 now,
             ),
         )
-        api_key_id = cursor.lastrowid
+        api_key_id = cursor.fetchone()["id"]
         db.executemany(
-            "INSERT OR IGNORE INTO api_key_providers (api_key_id, provider_id) VALUES (?, ?)",
+            "INSERT INTO api_key_providers (api_key_id, provider_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             [(api_key_id, provider_id) for provider_id in provider_ids],
         )
         db.executemany(
-            "INSERT OR IGNORE INTO api_key_models (api_key_id, model_id) VALUES (?, ?)",
+            "INSERT INTO api_key_models (api_key_id, model_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             [(api_key_id, model_id) for model_id in model_ids],
         )
 
-    created = normalize_bool(fetch_one("SELECT * FROM api_keys WHERE id = ?", (api_key_id,)))
+    created = normalize_bool(fetch_one("SELECT * FROM api_keys WHERE id = %s", (api_key_id,)))
     return {
         "id": created["id"],
         "name": created["name"],
@@ -1435,15 +1435,15 @@ def regenerate_api_key(api_key_id: int) -> dict[str, Any]:
         cursor = db.execute(
             """
             UPDATE api_keys
-            SET key_prefix = ?, key_hash = ?, key_value = ?, updated_at = ?
-            WHERE id = ?
+            SET key_prefix = %s, key_hash = %s, key_value = %s, updated_at = %s
+            WHERE id = %s
             """,
             (raw_key[:12], hash_api_key(raw_key), raw_key, utc_now(), api_key_id),
         )
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="API key not found.")
 
-    updated = normalize_bool(fetch_one("SELECT * FROM api_keys WHERE id = ?", (api_key_id,)))
+    updated = normalize_bool(fetch_one("SELECT * FROM api_keys WHERE id = %s", (api_key_id,)))
     return {
         "id": updated["id"],
         "name": updated["name"],
@@ -1465,8 +1465,8 @@ def update_api_key(api_key_id: int, api_key: ApiKeyIn) -> dict[str, Any]:
         db.execute(
             """
             UPDATE api_keys
-            SET name = ?, is_active = ?, updated_at = ?
-            WHERE id = ?
+            SET name = %s, is_active = %s, updated_at = %s
+            WHERE id = %s
             """,
             (
                 api_key.name,
@@ -1475,17 +1475,17 @@ def update_api_key(api_key_id: int, api_key: ApiKeyIn) -> dict[str, Any]:
                 api_key_id,
             ),
         )
-        db.execute("DELETE FROM api_key_providers WHERE api_key_id = ?", (api_key_id,))
-        db.execute("DELETE FROM api_key_models WHERE api_key_id = ?", (api_key_id,))
+        db.execute("DELETE FROM api_key_providers WHERE api_key_id = %s", (api_key_id,))
+        db.execute("DELETE FROM api_key_models WHERE api_key_id = %s", (api_key_id,))
         db.executemany(
-            "INSERT OR IGNORE INTO api_key_providers (api_key_id, provider_id) VALUES (?, ?)",
+            "INSERT INTO api_key_providers (api_key_id, provider_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             [(api_key_id, provider_id) for provider_id in provider_ids],
         )
         db.executemany(
-            "INSERT OR IGNORE INTO api_key_models (api_key_id, model_id) VALUES (?, ?)",
+            "INSERT INTO api_key_models (api_key_id, model_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
             [(api_key_id, model_id) for model_id in model_ids],
         )
-    updated = fetch_one("SELECT * FROM api_keys WHERE id = ?", (api_key_id,))
+    updated = fetch_one("SELECT * FROM api_keys WHERE id = %s", (api_key_id,))
     if not updated:
         raise HTTPException(status_code=404, detail="API key not found.")
     return normalize_bool(updated)
@@ -1494,7 +1494,7 @@ def update_api_key(api_key_id: int, api_key: ApiKeyIn) -> dict[str, Any]:
 @app.delete("/api/api-keys/{api_key_id}")
 def delete_api_key(api_key_id: int) -> dict[str, bool]:
     with get_db() as db:
-        db.execute("DELETE FROM api_keys WHERE id = ?", (api_key_id,))
+        db.execute("DELETE FROM api_keys WHERE id = %s", (api_key_id,))
     return {"ok": True}
 
 
@@ -1510,18 +1510,18 @@ def create_routing_rule(rule: RoutingRuleIn) -> dict[str, Any]:
         cursor = db.execute(
             """
             INSERT INTO routing_rules (name, model_pattern, provider_id, priority, is_active, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
             (rule.name, rule.model_pattern, rule.provider_id, rule.priority, int(rule.is_active), now, now),
         )
-        rule_id = cursor.lastrowid
-    return normalize_bool(fetch_one("SELECT * FROM routing_rules WHERE id = ?", (rule_id,)))
+        rule_id = cursor.fetchone()["id"]
+    return normalize_bool(fetch_one("SELECT * FROM routing_rules WHERE id = %s", (rule_id,)))
 
 
 @app.delete("/api/routing-rules/{rule_id}")
 def delete_routing_rule(rule_id: int) -> dict[str, bool]:
     with get_db() as db:
-        db.execute("DELETE FROM routing_rules WHERE id = ?", (rule_id,))
+        db.execute("DELETE FROM routing_rules WHERE id = %s", (rule_id,))
     return {"ok": True}
 
 

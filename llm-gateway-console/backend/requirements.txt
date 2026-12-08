@@ -11,3 +11,4 @@ optimum-onnx[onnxruntime]==0.1.0
 # Background ridge fitting; request-time scoring remains plain Python.
 numpy>=1.26,<3
 threadpoolctl>=3.1,<4
+psycopg[binary]>=3.2,<4

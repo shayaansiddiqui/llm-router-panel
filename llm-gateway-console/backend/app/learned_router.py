@@ -40,8 +40,8 @@ def evaluation_rows():
     rows = fetch_all('''SELECT e.* FROM routing_evaluations e
         JOIN model_routing_profiles p ON p.model_id=e.model_id
         JOIN models m ON m.id=e.model_id JOIN providers n ON n.id=m.provider_id
-        WHERE e.model_revision=p.model_revision AND e.encoder_revision=? AND e.rubric=?
-          AND m.is_active=1 AND n.is_active=1 ORDER BY e.model_id,e.case_id LIMIT ?''',
+        WHERE e.model_revision=p.model_revision AND e.encoder_revision=%s AND e.rubric=%s
+          AND m.is_active=1 AND n.is_active=1 ORDER BY e.model_id,e.case_id LIMIT %s''',
         (settings.router_encoder_revision, settings.router_evaluation_rubric, MAX_ROWS + 1))
     if len(rows) > MAX_ROWS:
         raise ValueError('Evaluation capacity exceeded; archive obsolete cases before training.')
@@ -167,14 +167,14 @@ def refresh_predictors(owner=None):
                     continue
                 current = [dict(row) for row in db.execute('''SELECT e.* FROM routing_evaluations e
                     JOIN model_routing_profiles p ON p.model_id=e.model_id
-                    WHERE e.model_id=? AND e.model_revision=p.model_revision
-                      AND e.encoder_revision=? AND e.rubric=? ORDER BY e.case_id''',
+                    WHERE e.model_id=%s AND e.model_revision=p.model_revision
+                      AND e.encoder_revision=%s AND e.rubric=%s ORDER BY e.case_id''',
                     (model_id, binding['encoder_revision'], binding['rubric']))]
                 if snapshot(current) != fingerprint:
                     continue  # A profile/evaluation changed while fitting.
                 db.execute('''INSERT INTO routing_predictors
                     (model_id,model_revision,encoder_revision,rubric,snapshot_revision,artifact_json,updated_at)
-                    VALUES(?,?,?,?,?,?,?) ON CONFLICT(model_id) DO UPDATE SET
+                    VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(model_id) DO UPDATE SET
                     model_revision=excluded.model_revision,encoder_revision=excluded.encoder_revision,
                     rubric=excluded.rubric,snapshot_revision=excluded.snapshot_revision,
                     artifact_json=excluded.artifact_json,updated_at=excluded.updated_at''',
@@ -190,15 +190,15 @@ def run_predictor_preparation(owner=None):
     if owner:
         with get_db() as db:
             changed = db.execute('''UPDATE routing_preparation SET status='running',
-                message='Fitting and validating per-model quality predictors',updated_at=?
-                WHERE id=1 AND owner=?''', (utc_now(), owner)).rowcount
+                message='Fitting and validating per-model quality predictors',updated_at=%s
+                WHERE id=1 AND owner=%s''', (utc_now(), owner)).rowcount
             if not changed:
                 raise ValueError('Preparation ownership was lost before predictor fitting.')
         def heartbeat():
             while not finished.wait(10):
                 try:
                     with get_db() as db:
-                        db.execute('UPDATE routing_preparation SET updated_at=? WHERE id=1 AND owner=?', (utc_now(), owner))
+                        db.execute('UPDATE routing_preparation SET updated_at=%s WHERE id=1 AND owner=%s', (utc_now(), owner))
                 except Exception:
                     pass  # Publication independently verifies ownership.
         threading.Thread(target=heartbeat, daemon=True).start()
@@ -208,7 +208,7 @@ def run_predictor_preparation(owner=None):
             with get_db() as db:
                 db.execute('''UPDATE routing_preparation SET status='complete',
                     message='Calibration and predictor fitting checked; inspect per-model validation/fallback status',
-                    updated_at=? WHERE id=1 AND owner=?''', (utc_now(), owner))
+                    updated_at=%s WHERE id=1 AND owner=%s''', (utc_now(), owner))
     finally:
         finished.set()
 

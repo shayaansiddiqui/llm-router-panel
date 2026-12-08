@@ -74,8 +74,8 @@ def inspect_model(client: httpx.Client, base: str, name: str):
 
 def update_progress(owner: str, status: str, message: str, completed: int, total: int):
     with get_db() as db:
-        changed = db.execute('''UPDATE routing_preparation SET status=?, message=?, completed=?, total=?, updated_at=?
-            WHERE id=1 AND owner=?''', (status, message, completed, total, utc_now(), owner)).rowcount
+        changed = db.execute('''UPDATE routing_preparation SET status=%s, message=%s, completed=%s, total=%s, updated_at=%s
+            WHERE id=1 AND owner=%s''', (status, message, completed, total, utc_now(), owner)).rowcount
         if not changed:
             raise ValueError('Preparation lock ownership was lost; results will not be published.')
 
@@ -105,9 +105,9 @@ def prepare(args):
                     inspected, _, _, _ = inspect_model(client, base, model['name'])
             except (httpx.HTTPError, ValueError, TypeError, AttributeError):
                 continue  # One offline or non-Ollama node must not block healthy candidates.
-            saved = fetch_one('SELECT * FROM model_routing_profiles WHERE model_id=?', (model['id'],))
-            count = fetch_one('''SELECT COUNT(*) AS samples FROM routing_evaluations WHERE model_id=?
-                AND model_revision=? AND rubric=? AND encoder_revision=?''',
+            saved = fetch_one('SELECT * FROM model_routing_profiles WHERE model_id=%s', (model['id'],))
+            count = fetch_one('''SELECT COUNT(*) AS samples FROM routing_evaluations WHERE model_id=%s
+                AND model_revision=%s AND rubric=%s AND encoder_revision=%s''',
                 (model['id'], inspected['model_revision'], RUBRIC, current_settings.router_encoder_revision))['samples']
             ready = bool(saved and saved['model_revision'] == inspected['model_revision']
                          and count >= len(CASES) and current_settings.router_encoder_path
@@ -137,7 +137,7 @@ def prepare(args):
     owner = getattr(args, 'controller_owner', None) or uuid.uuid4().hex
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
     initial_config = fetch_one('SELECT settings_json FROM routing_configuration WHERE id=1')
-    old_profiles = {m['id']: fetch_one('SELECT updated_at FROM model_routing_profiles WHERE model_id=?', (m['id'],)) for m in models}
+    old_profiles = {m['id']: fetch_one('SELECT updated_at FROM model_routing_profiles WHERE model_id=%s', (m['id'],)) for m in models}
     with get_db() as db:
         db.execute('BEGIN IMMEDIATE')
         previous = db.execute('SELECT * FROM routing_preparation WHERE id=1').fetchone()
@@ -145,7 +145,7 @@ def prepare(args):
             and previous['owner'] != owner):
             raise ValueError('Another preparation is running. Wait for completion; do not launch duplicate model runs.')
         db.execute('''INSERT INTO routing_preparation(id,status,message,completed,total,owner,updated_at)
-            VALUES(1,'running','Preparing encoder',0,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            VALUES(1,'running','Preparing encoder',0,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET
             status=excluded.status,message=excluded.message,completed=0,total=excluded.total,
             owner=excluded.owner,updated_at=excluded.updated_at''', (total, owner, utc_now()))
     finished = threading.Event()
@@ -153,7 +153,7 @@ def prepare(args):
         while not finished.wait(10):
             try:
                 with get_db() as db:
-                    db.execute('UPDATE routing_preparation SET updated_at=? WHERE id=1 AND owner=? AND status=?',
+                    db.execute('UPDATE routing_preparation SET updated_at=%s WHERE id=1 AND owner=%s AND status=%s',
                                (utc_now(), owner, 'running'))
             except Exception:
                 pass  # The atomic publish below still verifies ownership.
@@ -213,37 +213,37 @@ def prepare(args):
             if not lock or lock['owner'] != owner or (dict(current_config) if current_config else None) != initial_config:
                 raise ValueError('Router configuration changed during preparation; refusing to overwrite it.')
             now = utc_now()
-            existing = db.execute('SELECT COUNT(*) FROM routing_evaluations').fetchone()[0]
+            existing = db.execute('SELECT COUNT(*) AS count FROM routing_evaluations').fetchone()["count"]
             for model, profile, digest, version, scores, latencies in results:
                 current = db.execute('''SELECT m.is_active,m.name,m.provider_id,p.is_active AS provider_active,p.endpoint_url,p.api_key
-                    FROM models m JOIN providers p ON p.id=m.provider_id WHERE m.id=?''', (model['id'],)).fetchone()
-                current_profile = db.execute('SELECT updated_at FROM model_routing_profiles WHERE model_id=?', (model['id'],)).fetchone()
+                    FROM models m JOIN providers p ON p.id=m.provider_id WHERE m.id=%s''', (model['id'],)).fetchone()
+                current_profile = db.execute('SELECT updated_at FROM model_routing_profiles WHERE model_id=%s', (model['id'],)).fetchone()
                 if (not current or not current['is_active'] or not current['provider_active']
                     or current['name'] != model['name'] or current['provider_id'] != model['provider_id']
                     or current['endpoint_url'] != model['endpoint_url'] or current['api_key'] != model['api_key']
                     or (dict(current_profile) if current_profile else None) != old_profiles[model['id']]):
                     raise ValueError('Node/model profile changed during preparation; refusing to overwrite user changes.')
-                saved_cases = {row['case_id'] for row in db.execute('SELECT case_id FROM routing_evaluations WHERE model_id=?', (model['id'],))}
+                saved_cases = {row['case_id'] for row in db.execute('SELECT case_id FROM routing_evaluations WHERE model_id=%s', (model['id'],))}
                 existing += sum(RUBRIC + ':' + case.id not in saved_cases for case in CASES)
                 if existing > MAX_EVALUATIONS:
                     raise ValueError('Evaluation storage capacity exceeded; previous configuration was preserved.')
                 db.execute('''INSERT INTO model_routing_profiles(model_id,capabilities_json,context_tokens,task_quality_json,evidence_source,updated_at,model_revision)
-                    VALUES(?,?,?,'{}',?,?,?) ON CONFLICT(model_id) DO UPDATE SET
+                    VALUES(%s,%s,%s,'{}',%s,%s,%s) ON CONFLICT(model_id) DO UPDATE SET
                     capabilities_json=excluded.capabilities_json,context_tokens=excluded.context_tokens,
                     task_quality_json='{}',evidence_source=excluded.evidence_source,updated_at=excluded.updated_at,model_revision=excluded.model_revision''',
                     (model['id'], json.dumps(profile['capabilities']), profile['context_tokens'], profile['evidence_source'], now, profile['model_revision']))
-                db.execute('''INSERT INTO routing_runtime_identity VALUES(?,?,?,?) ON CONFLICT(model_id) DO UPDATE SET
+                db.execute('''INSERT INTO routing_runtime_identity VALUES(%s,%s,%s,%s) ON CONFLICT(model_id) DO UPDATE SET
                     model_digest=excluded.model_digest,runtime_version=excluded.runtime_version,endpoint_url=excluded.endpoint_url''',
                     (model['id'], digest, version, model['endpoint_url']))
                 # Keep prior audited cases. Replace only this versioned starter suite.
                 for case, vector, score, latency in zip(CASES, vectors, scores, latencies):
                     case_id = RUBRIC + ':' + case.id
-                    previous_case = db.execute('SELECT request_text FROM routing_evaluations WHERE case_id=? LIMIT 1', (case_id,)).fetchone()
+                    previous_case = db.execute('SELECT request_text FROM routing_evaluations WHERE case_id=%s LIMIT 1', (case_id,)).fetchone()
                     if previous_case and previous_case['request_text'] != case.prompt:
                         raise ValueError('A starter case ID has conflicting request text; refusing incompatible benchmark data.')
                     db.execute('''INSERT INTO routing_evaluations
                         (model_id,case_id,model_revision,rubric,encoder_revision,request_text,embedding_json,score,source,updated_at,latency_ms)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT(model_id,case_id) DO UPDATE SET model_revision=excluded.model_revision,
                         rubric=excluded.rubric,encoder_revision=excluded.encoder_revision,request_text=excluded.request_text,
                         embedding_json=excluded.embedding_json,score=excluded.score,source=excluded.source,updated_at=excluded.updated_at,latency_ms=excluded.latency_ms''',
@@ -251,12 +251,12 @@ def prepare(args):
                          json.dumps(vector), score, 'Measured Ollama native generation; exact-answer grading; ' + RUBRIC, now, latency))
             configuration = {'router_encoder_path': str(artifact), 'router_encoder_revision': encoder_revision,
                              'router_evaluation_rubric': RUBRIC, 'router_uncertain_policy': 'reject'}
-            db.execute('''INSERT INTO routing_configuration VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET
+            db.execute('''INSERT INTO routing_configuration VALUES(1,%s,%s) ON CONFLICT(id) DO UPDATE SET
                 settings_json=excluded.settings_json,updated_at=excluded.updated_at''', (json.dumps(configuration), now))
             # Keep the controller lease across the handoff to predictor fitting.
             publish_status = 'running' if getattr(args, 'controller_owner', None) else 'complete'
-            db.execute('''UPDATE routing_preparation SET status=?,message='Measured calibration activated; predictor fitting follows',completed=?,updated_at=?
-                WHERE id=1 AND owner=?''', (publish_status, completed, now, owner))
+            db.execute('''UPDATE routing_preparation SET status=%s,message='Measured calibration activated; predictor fitting follows',completed=%s,updated_at=%s
+                WHERE id=1 AND owner=%s''', (publish_status, completed, now, owner))
         published = True
         print('Automatic routing activated with measured starter calibration. Refresh Models; inspect a preview before client use.')
         return True
